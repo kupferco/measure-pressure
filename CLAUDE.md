@@ -202,7 +202,7 @@ When a task changes something you look at in a browser, the owner reviews it fro
 
 ## Steps only the owner can do
 
-OpenPocket has a stage "Fix on the computer" for failures that no coding
+OpenPocket has a stage "Do it" for failures that no coding
 session can fix. When a script or pipeline step fails because it needs owner
 or human action (permission denied, a missing IAM role, a secret only the
 owner can set, a one-time owner-only setup script), print one line before it
@@ -266,6 +266,25 @@ A `drafts/<id>-<slug>/` folder holds a sketch the owner kept (source, renders, `
 - Delete the `drafts/<id>-<slug>/` folder in your commits, so it never reaches the default branch.
 - Never create `drafts/*` branches or folders yourself; OpenPocket does.
 
+### Diagnosis tasks
+
+When the brief says `OpenPocket-Task-Type: diagnosis`, find out what is wrong and change nothing:
+
+- Read only: code, `git log`, GitHub runs (`gh run list`, `gh run view --log`) and logs through `$DIAG_LOGS` (or `scripts/diag-logs.sh`). It reads GitHub runs, Google Cloud / Cloud Run logs and Vercel logs, never writes, and says "NOT AVAILABLE" when a source is not set up. No live data.
+- Write only `docs/diagnoses/<task number>-<slug>/` (`findings.md` and files beside it). Any other changed file fails the run ("Diagnosis changed app files") and nothing is pushed.
+- Never deploy, merge, close, re-run or edit app code, config, workflows or data. Suggest fixes, never make them.
+- `findings.md` has the sections Summary (two plain sentences), Timeline, Root cause (ending with `Confidence: confirmed|likely|guess`), Could not confirm, Suggested fixes (numbered, `(size: small, risk: low, kind: preview)`), Ruled out. Redact secrets and personal data.
+- Merging a diagnosis keeps the document on main; nothing deploys.
+
+### Project memory
+
+`.openpocket/memory.md` is the project's curated map (architecture, glossary, gotchas, file index). Read it first.
+
+- Only a memory refresh task (brief says `OpenPocket-Task-Type: memory`) may change it, and it may write only `.openpocket/memory.md` and `.openpocket/memory/`. Any other changed file fails the run ("Memory task changed app files") and nothing is pushed.
+- Any other task never edits it. If it was wrong or missing something, add one line `OpenPocket-Memory: <what is wrong>` to your final answer.
+- Keep it under about 4,000 tokens; mark each item that points at a file with `source: <repo path>`; never put secrets or an earlier task's conversation in it.
+
+
 ## Telling OpenPocket about previews and deploys
 
 OpenPocket learns a preview is ready, and that a production deploy finished, only
@@ -284,9 +303,9 @@ The step skips when the secrets are unset and never fails the job:
     BRANCH: ${{ github.head_ref || github.ref_name }}
   run: |
     [ -n "$OPENPOCKET_URL" ] && [ -n "$OPENPOCKET_HOOK_SECRET" ] || { echo "OpenPocket secrets not set; skipping."; exit 0; }
-    jq -n --arg repo "${{ github.repository }}" --arg branch "$BRANCH" --arg url "<preview url>" '{repo:$repo,branch:$branch,url:$url}' |
-      curl -sS -X POST "$OPENPOCKET_URL/hooks/preview" -H "Authorization: Bearer $OPENPOCKET_HOOK_SECRET" \
-        -H "Content-Type: application/json" --data-binary @- || true
+    jq -n --arg repo "${{ github.repository }}" --arg branch "$BRANCH" --arg url "<preview url>" --arg sha "${{ github.event.pull_request.head.sha || github.sha }}" '{repo:$repo,branch:$branch,url:$url,sha:$sha}' |
+      curl -sS --retry 3 --retry-all-errors --connect-timeout 5 -m 20 -X POST "$OPENPOCKET_URL/hooks/preview" -H "Authorization: Bearer $OPENPOCKET_HOOK_SECRET" \
+        -H "Content-Type: application/json" --data-binary @- || echo "::warning::Could not tell OpenPocket the preview is ready. Re-run this job to send it again."
 # after the production deploy, on success and on failure
 - name: Report deploy to OpenPocket
   if: always()
@@ -306,9 +325,10 @@ The step skips when the secrets are unset and never fails the job:
 The calls themselves, header `Authorization: Bearer $OPENPOCKET_HOOK_SECRET`, JSON body:
 
 ```sh
-# preview ready (branch = the PR's head branch)
+# preview ready (branch = the PR's head branch, sha = the commit the preview was built from; a preview task
+# is Ready only when its preview is from the PR's latest commit)
 curl -sS -X POST "$OPENPOCKET_URL/hooks/preview" -H "Authorization: Bearer $OPENPOCKET_HOOK_SECRET" \
-  -H "Content-Type: application/json" -d '{"repo":"owner/name","branch":"feat/x","url":"https://..."}'
+  -H "Content-Type: application/json" -d '{"repo":"owner/name","branch":"feat/x","url":"https://...","sha":"<head sha>"}'
 # production deploy result: outcome is deployed or failed, sha the deployed commit
 curl -sS -X POST "$OPENPOCKET_URL/hooks/deploy" -H "Authorization: Bearer $OPENPOCKET_HOOK_SECRET" \
   -H "Content-Type: application/json" \
